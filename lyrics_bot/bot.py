@@ -17,6 +17,7 @@ TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 MODEL_SIZE = os.environ.get("WHISPER_MODEL", "small")  # tiny/base/small/medium/large-v3
 LANGUAGE = os.environ.get("WHISPER_LANG") or None  # ej. "es"; vacío = autodetectar
 MAX_DURATION = int(os.environ.get("MAX_DURATION_SEC", "900"))
+COOKIES_FILE = os.environ.get("YT_COOKIES_FILE")  # cookies.txt exportado de YouTube (opcional)
 
 YT_RE = re.compile(
     r"https?://(?:www\.|m\.|music\.)?(?:youtube\.com/(?:watch\?[^\s]*v=|shorts/)|youtu\.be/)[\w\-]{11}[^\s]*"
@@ -32,6 +33,7 @@ def download_audio(url: str, outdir: str) -> tuple[str, str]:
         "outtmpl": os.path.join(outdir, "audio.%(ext)s"),
         "noplaylist": True,
         "quiet": True,
+        **({"cookiefile": COOKIES_FILE} if COOKIES_FILE else {}),
         "postprocessors": [{"key": "FFmpegExtractAudio", "preferredcodec": "mp3"}],
     }
     with yt_dlp.YoutubeDL(opts) as ydl:

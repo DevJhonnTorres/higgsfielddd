@@ -18,3 +18,9 @@ Envía uno o varios links en un mensaje (o varios mensajes); se procesan en orde
 
 Notas: la letra es una transcripción automática (puede tener errores, sobre todo con música fuerte).
 Límite por defecto de 15 min por video (`MAX_DURATION_SEC`).
+
+## Error "Sign in to confirm you're not a bot"
+YouTube bloquea las descargas desde servidores en la nube. Soluciones:
+- Correr el bot en tu propia computadora (IP de casa), o
+- Exportar tus cookies de YouTube a `cookies.txt` (extensión "Get cookies.txt LOCALLY")
+  y usar `export YT_COOKIES_FILE=/ruta/cookies.txt`.
