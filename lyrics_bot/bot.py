@@ -1,9 +1,14 @@
-"""Bot de Telegram: recibe links de YouTube y devuelve la letra transcrita con Whisper."""
+"""Bot de Telegram: recibe links de YouTube (o audios) y devuelve la letra de la canción."""
 import asyncio
 import logging
 import os
 import re
+import json
 import tempfile
+import time
+import urllib.parse
+
+import httpx
 
 import yt_dlp
 from faster_whisper import WhisperModel
@@ -16,6 +21,7 @@ log = logging.getLogger("lyrics_bot")
 TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 MODEL_SIZE = os.environ.get("WHISPER_MODEL", "small")  # tiny/base/small/medium/large-v3
 LANGUAGE = os.environ.get("WHISPER_LANG") or None  # ej. "es"; vacío = autodetectar
+UA = "LyricsTelegramBot/1.0 (https://github.com/devjhonntorres/higgsfielddd)"
 MAX_DURATION = int(os.environ.get("MAX_DURATION_SEC", "900"))
 COOKIES_FILE = os.environ.get("YT_COOKIES_FILE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "cookies.txt"))
 
@@ -50,7 +56,49 @@ def transcribe(path: str) -> str:
     return "\n".join(lines)
 
 
+def http_json(url: str):
+    for attempt in range(4):  # LRCLIB a veces responde 503 momentáneamente
+        r = httpx.get(url, headers={"User-Agent": UA}, timeout=20, follow_redirects=True)
+        if r.status_code not in (429, 502, 503) or attempt == 3:
+            r.raise_for_status()
+            return r.json()
+        time.sleep(1.5 * (attempt + 1))
+
+
+def clean_title(title: str) -> str:
+    t = re.sub(r"[\(\[][^\)\]]*[\)\]]", " ", title)  # quita (Video Oficial), [Letra], etc.
+    t = re.sub(r"(?i)\b(official|oficial|video|lyrics?|letra|audio|hd|4k|en vivo|live)\b", " ", t)
+    return re.sub(r"\s+", " ", t.split("/")[0].split("|")[0]).strip(" -")
+
+
+def lyrics_from_db(url: str) -> tuple[str, str]:
+    """Plan B sin descargar: título por oEmbed y letra desde LRCLIB."""
+    title = http_json("https://www.youtube.com/oembed?format=json&url=" + urllib.parse.quote(url))["title"]
+    q = clean_title(title)
+    queries = [{"q": q}]
+    if " - " in q:
+        a, b = (x.strip() for x in q.split(" - ", 1))
+        queries += [{"artist_name": a, "track_name": b}, {"artist_name": b, "track_name": a}, {"track_name": b}, {"track_name": a}]
+    words = set(q.lower().split())
+    for params in queries:
+        results = [r for r in http_json("https://lrclib.net/api/search?" + urllib.parse.urlencode(params)) if r.get("plainLyrics")]
+        if results:
+            best = max(results, key=lambda r: len(words & set(f"{r['artistName']} {r['trackName']}".lower().split())))
+            return f"{best['trackName']} — {best['artistName']} (de LRCLIB)", best["plainLyrics"]
+    raise LookupError(f"No encontré la letra de «{title}» en la base de datos.")
+
+
 def process(url: str) -> tuple[str, str]:
+    try:
+        return lyrics_from_db(url)
+    except LookupError:
+        pass
+    except Exception:
+        log.exception("Falló la búsqueda en LRCLIB")
+    return transcribe_url(url)
+
+
+def transcribe_url(url: str) -> tuple[str, str]:
     with tempfile.TemporaryDirectory() as tmp:
         audio, title = download_audio(url, tmp)
         return title, transcribe(audio)
