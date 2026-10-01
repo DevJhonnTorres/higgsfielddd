@@ -17,7 +17,7 @@ TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 MODEL_SIZE = os.environ.get("WHISPER_MODEL", "small")  # tiny/base/small/medium/large-v3
 LANGUAGE = os.environ.get("WHISPER_LANG") or None  # ej. "es"; vacío = autodetectar
 MAX_DURATION = int(os.environ.get("MAX_DURATION_SEC", "900"))
-COOKIES_FILE = os.environ.get("YT_COOKIES_FILE")  # cookies.txt exportado de YouTube (opcional)
+COOKIES_FILE = os.environ.get("YT_COOKIES_FILE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "cookies.txt"))
 
 YT_RE = re.compile(
     r"https?://(?:www\.|m\.|music\.)?(?:youtube\.com/(?:watch\?[^\s]*v=|shorts/)|youtu\.be/)[\w\-]{11}[^\s]*"
@@ -33,7 +33,7 @@ def download_audio(url: str, outdir: str) -> tuple[str, str]:
         "outtmpl": os.path.join(outdir, "audio.%(ext)s"),
         "noplaylist": True,
         "quiet": True,
-        **({"cookiefile": COOKIES_FILE} if COOKIES_FILE else {}),
+        **({"cookiefile": COOKIES_FILE} if os.path.exists(COOKIES_FILE) else {}),
         "postprocessors": [{"key": "FFmpegExtractAudio", "preferredcodec": "mp3"}],
     }
     with yt_dlp.YoutubeDL(opts) as ydl:
@@ -85,9 +85,21 @@ async def handle(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
             await update.message.reply_text(f"❌ {n}/{len(urls)} {url}\nError: {e}")
 
 
+async def receive_cookies(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+    doc = update.message.document
+    if not doc.file_name.lower().endswith(".txt"):
+        await update.message.reply_text("Mándame el archivo cookies.txt exportado de YouTube.")
+        return
+    f = await doc.get_file()
+    await f.download_to_drive(COOKIES_FILE)
+    await update.message.delete()  # no dejar las cookies en el chat
+    await update.effective_chat.send_message("🍪 Cookies guardadas. Ya puedes mandar links.")
+
+
 def main() -> None:
     app = Application.builder().token(TOKEN).concurrent_updates(True).build()
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(MessageHandler(filters.Document.ALL, receive_cookies))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle))
     app.run_polling()
 
