@@ -1,0 +1,94 @@
+"""Bot de Telegram: recibe links de YouTube y devuelve la letra transcrita con Whisper."""
+import asyncio
+import logging
+import os
+import re
+import tempfile
+
+import yt_dlp
+from faster_whisper import WhisperModel
+from telegram import Update
+from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
+
+logging.basicConfig(level=logging.INFO)
+log = logging.getLogger("lyrics_bot")
+
+TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
+MODEL_SIZE = os.environ.get("WHISPER_MODEL", "small")  # tiny/base/small/medium/large-v3
+LANGUAGE = os.environ.get("WHISPER_LANG") or None  # ej. "es"; vacío = autodetectar
+MAX_DURATION = int(os.environ.get("MAX_DURATION_SEC", "900"))
+
+YT_RE = re.compile(
+    r"https?://(?:www\.|m\.|music\.)?(?:youtube\.com/(?:watch\?[^\s]*v=|shorts/)|youtu\.be/)[\w\-]{11}[^\s]*"
+)
+
+model = WhisperModel(MODEL_SIZE, device="auto", compute_type="int8")
+lock = asyncio.Lock()  # una transcripción a la vez (Whisper consume mucha CPU/RAM)
+
+
+def download_audio(url: str, outdir: str) -> tuple[str, str]:
+    opts = {
+        "format": "bestaudio/best",
+        "outtmpl": os.path.join(outdir, "audio.%(ext)s"),
+        "noplaylist": True,
+        "quiet": True,
+        "postprocessors": [{"key": "FFmpegExtractAudio", "preferredcodec": "mp3"}],
+    }
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=False)
+        if (info.get("duration") or 0) > MAX_DURATION:
+            raise ValueError(f"El video dura más de {MAX_DURATION // 60} minutos.")
+        ydl.download([url])
+    return os.path.join(outdir, "audio.mp3"), info.get("title", "Sin título")
+
+
+def transcribe(path: str) -> str:
+    segments, _ = model.transcribe(path, language=LANGUAGE, vad_filter=True, beam_size=5)
+    lines = [s.text.strip() for s in segments if s.text.strip()]
+    return "\n".join(lines)
+
+
+def process(url: str) -> tuple[str, str]:
+    with tempfile.TemporaryDirectory() as tmp:
+        audio, title = download_audio(url, tmp)
+        return title, transcribe(audio)
+
+
+async def send_long(update: Update, text: str) -> None:
+    for i in range(0, len(text), 4000):  # límite de Telegram: 4096 caracteres
+        await update.message.reply_text(text[i : i + 4000])
+
+
+async def start(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+    await update.message.reply_text(
+        "Mándame uno o varios links de YouTube (en uno o varios mensajes) "
+        "y te devuelvo la letra transcrita de cada canción 🎵"
+    )
+
+
+async def handle(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+    urls = list(dict.fromkeys(YT_RE.findall(update.message.text or "")))
+    if not urls:
+        await update.message.reply_text("No encontré links de YouTube en tu mensaje.")
+        return
+    await update.message.reply_text(f"Recibí {len(urls)} link(s). Procesando… ⏳")
+    for n, url in enumerate(urls, 1):
+        try:
+            async with lock:
+                title, lyrics = await asyncio.to_thread(process, url)
+            body = lyrics or "(No detecté voz en el audio)"
+            await send_long(update, f"🎵 {n}/{len(urls)} — {title}\n\n{body}")
+        except Exception as e:
+            log.exception("Error con %s", url)
+            await update.message.reply_text(f"❌ {n}/{len(urls)} {url}\nError: {e}")
+
+
+def main() -> None:
+    app = Application.builder().token(TOKEN).concurrent_updates(True).build()
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle))
+    app.run_polling()
+
+
+if __name__ == "__main__":
+    main()
