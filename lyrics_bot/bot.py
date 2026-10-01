@@ -63,8 +63,8 @@ async def send_long(update: Update, text: str) -> None:
 
 async def start(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
     await update.message.reply_text(
-        "Mándame uno o varios links de YouTube (en uno o varios mensajes) "
-        "y te devuelvo la letra transcrita de cada canción 🎵"
+        "Mándame links de YouTube, o una nota de voz / audio / video con la canción, "
+        "y te devuelvo la letra transcrita 🎵"
     )
 
 
@@ -85,8 +85,31 @@ async def handle(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
             await update.message.reply_text(f"❌ {n}/{len(urls)} {url}\nError: {e}")
 
 
-async def receive_cookies(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+async def handle_media(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
+    m = update.message
+    media = m.voice or m.audio or m.video or m.video_note or m.document
+    if media.file_size and media.file_size > 20 * 1024 * 1024:
+        await m.reply_text("El archivo pesa más de 20 MB (límite de Telegram para bots).")
+        return
+    await m.reply_text("Recibí el audio. Transcribiendo… ⏳")
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "media")
+            await (await media.get_file()).download_to_drive(path)
+            async with lock:
+                lyrics = await asyncio.to_thread(transcribe, path)
+        await send_long(update, f"🎵 {getattr(media, 'title', None) or 'Audio'}\n\n{lyrics or '(No detecté voz en el audio)'}")
+    except Exception as e:
+        log.exception("Error transcribiendo archivo")
+        await m.reply_text(f"❌ Error: {e}")
+
+
+async def receive_document(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     doc = update.message.document
+    mime = doc.mime_type or ""
+    if mime.startswith(("audio/", "video/")):
+        await handle_media(update, ctx)
+        return
     if not doc.file_name.lower().endswith(".txt"):
         await update.message.reply_text("Mándame el archivo cookies.txt exportado de YouTube.")
         return
@@ -99,7 +122,8 @@ async def receive_cookies(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
 def main() -> None:
     app = Application.builder().token(TOKEN).concurrent_updates(True).build()
     app.add_handler(CommandHandler("start", start))
-    app.add_handler(MessageHandler(filters.Document.ALL, receive_cookies))
+    app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO | filters.VIDEO | filters.VIDEO_NOTE, handle_media))
+    app.add_handler(MessageHandler(filters.Document.ALL, receive_document))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle))
     app.run_polling()
 
