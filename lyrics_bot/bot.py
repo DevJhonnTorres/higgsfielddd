@@ -11,6 +11,9 @@ import urllib.parse
 import httpx
 
 import yt_dlp
+from docx import Document
+from docx.enum.text import WD_BREAK
+from docx.shared import Pt
 from faster_whisper import WhisperModel
 from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
@@ -116,21 +119,48 @@ async def start(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
     )
 
 
+def build_docx(songs: list[tuple[str, str]], path: str) -> None:
+    """Un .docx listo para imprimir: cada canción en su propia página."""
+    doc = Document()
+    doc.styles["Normal"].font.size = Pt(12)
+    for i, (title, lyrics) in enumerate(songs):
+        if i:
+            doc.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
+        doc.add_heading(title, level=1)
+        for line in lyrics.splitlines():
+            doc.add_paragraph(line).paragraph_format.space_after = Pt(0)
+    doc.save(path)
+
+
+async def send_docx(update: Update, songs: list[tuple[str, str]]) -> None:
+    if not songs:
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "letras.docx")
+        build_docx(songs, path)
+        with open(path, "rb") as f:
+            await update.message.reply_document(f, filename="letras.docx", caption=f"📄 {len(songs)} letra(s) en Word para imprimir")
+
+
 async def handle(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
     urls = list(dict.fromkeys(YT_RE.findall(update.message.text or "")))
     if not urls:
         await update.message.reply_text("No encontré links de YouTube en tu mensaje.")
         return
     await update.message.reply_text(f"Recibí {len(urls)} link(s). Procesando… ⏳")
+    songs: list[tuple[str, str]] = []
     for n, url in enumerate(urls, 1):
         try:
             async with lock:
                 title, lyrics = await asyncio.to_thread(process, url)
             body = lyrics or "(No detecté voz en el audio)"
             await send_long(update, f"🎵 {n}/{len(urls)} — {title}\n\n{body}")
+            if lyrics:
+                songs.append((title, lyrics))
         except Exception as e:
             log.exception("Error con %s", url)
             await update.message.reply_text(f"❌ {n}/{len(urls)} {url}\nError: {e}")
+    await send_docx(update, songs)
 
 
 async def handle_media(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
@@ -146,7 +176,10 @@ async def handle_media(update: Update, _: ContextTypes.DEFAULT_TYPE) -> None:
             await (await media.get_file()).download_to_drive(path)
             async with lock:
                 lyrics = await asyncio.to_thread(transcribe, path)
-        await send_long(update, f"🎵 {getattr(media, 'title', None) or 'Audio'}\n\n{lyrics or '(No detecté voz en el audio)'}")
+        title = getattr(media, "title", None) or "Audio"
+        await send_long(update, f"🎵 {title}\n\n{lyrics or '(No detecté voz en el audio)'}")
+        if lyrics:
+            await send_docx(update, [(title, lyrics)])
     except Exception as e:
         log.exception("Error transcribiendo archivo")
         await m.reply_text(f"❌ Error: {e}")
